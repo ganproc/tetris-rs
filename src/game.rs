@@ -1092,4 +1092,4 @@ mod tests {
         a.gravity_acc = 0;
         assert_eq!(a.view(), b.view());
     }
-    }
+}
