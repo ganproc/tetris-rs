@@ -28,7 +28,7 @@ Everything else uses the Rust standard library. The pseudo-random generator, the
 
 ## Architecture
 
-The program has two layers.
+The program has two layers. The crate is a library (the core) plus a binary (the shell), so integration tests can drive the core directly.
 
 **Core** (`piece`, `bag`, `board`, `game`): pure logic. No terminal access, no clock, no randomness source other than a seed. The core advances only when it is given inputs and ticks, so the same seed and the same input sequence always produce the same game.
 
@@ -36,6 +36,7 @@ The program has two layers.
 
 ```
 src/
+  lib.rs      core library root, exposes the core modules to the binary and to tests
   main.rs     argument parsing, terminal setup and teardown, game loop
   piece.rs    tetromino shapes, rotation states, SRS kick tables
   bag.rs      SplitMix64 PRNG and the 7-bag randomizer
@@ -278,5 +279,5 @@ Each milestone is a working, tested state of the program and lands as one change
 2. Bag, PRNG and board with collision, locking and line clears, with tests.
 3. Game state machine: spawning, gravity, soft and hard drop, lock delay, scoring, levels, with tests.
 4. Hold, next queue, ghost piece, pause, game over and restart, with tests.
-5. Terminal shell: input mapping, fixed-timestep loop, renderer, terminal restore.
+5. Terminal shell: `crossterm` dependency, input mapping, fixed-timestep loop, renderer, terminal restore.
 6. CI workflow, command line options and polish.
