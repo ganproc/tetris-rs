@@ -4,6 +4,31 @@ A terminal Tetris written in Rust. It follows the Tetris Guideline rules: seven 
 
 This document is the specification. Behavior that is not described here is out of scope, and any difference between this document and the code is a bug in one of them.
 
+## Usage
+
+Requires Rust 1.85 or newer (edition 2024) and a terminal with raw mode and ANSI color support, at least 56 columns by 24 rows.
+
+```
+git clone https://github.com/ganproc/tetris-rs.git
+cd tetris-rs
+cargo run --release
+```
+
+With options:
+
+```
+cargo run --release -- --seed 42 --level 5
+```
+
+Or build once and run the binary:
+
+```
+cargo build --release
+./target/release/tetris
+```
+
+`--seed` fixes the randomizer seed so a game is reproducible; `--level` sets the start level (1 to 20). See [Command line](#command-line) for the full option reference and [Input](#input) for the key bindings.
+
 ## Goals
 
 - Play like guideline Tetris in any terminal that supports raw mode and ANSI colors.
