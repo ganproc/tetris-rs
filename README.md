@@ -297,7 +297,7 @@ Required coverage:
 - Block out and lock out end the game; `Restart` starts a clean game.
 - Determinism: two games with the same seed and input script have equal views at every tick.
 
-CI runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo build` and `cargo test` on Linux, macOS and Windows.
+CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --all-targets` and `cargo test` on Linux, macOS and Windows, on pull requests and on pushes to main.
 
 ## Milestones
 
