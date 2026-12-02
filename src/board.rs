@@ -39,6 +39,13 @@ impl Board {
         }
     }
 
+    /// Sets or clears one cell. Cells outside the playfield are ignored.
+    pub fn set(&mut self, x: i32, y: i32, cell: Option<Kind>) {
+        if Self::in_bounds(x, y) {
+            self.cells[y as usize][x as usize] = cell;
+        }
+    }
+
     /// Whether `(x, y)` lies inside the playfield.
     pub fn in_bounds(x: i32, y: i32) -> bool {
         (0..WIDTH as i32).contains(&x) && (0..HEIGHT as i32).contains(&y)
@@ -128,6 +135,18 @@ mod tests {
         assert!(board.is_empty());
         assert_eq!(board.get(0, 0), None);
         assert!(board.is_free(9, 39));
+    }
+
+    #[test]
+    fn set_writes_and_clears_a_cell_and_ignores_outside_cells() {
+        let mut board = Board::new();
+        board.set(3, 4, Some(Kind::S));
+        assert_eq!(board.get(3, 4), Some(Kind::S));
+        board.set(3, 4, None);
+        assert!(board.is_empty());
+        board.set(-1, 0, Some(Kind::S));
+        board.set(0, 40, Some(Kind::S));
+        assert!(board.is_empty());
     }
 
     #[test]
