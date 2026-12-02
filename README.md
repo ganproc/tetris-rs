@@ -133,8 +133,13 @@ A rotation from state `a` to state `b` tries the offsets of the matching kick ro
 ### Randomizer
 
 - A bag holds one of each of the seven kinds. The bag is shuffled with Fisher-Yates and dealt one piece at a time. When it is empty, a new bag is generated.
+- Shuffling walks `i` from 6 down to 1 and swaps entry `i` with entry `j = next_u64() % (i + 1)`. Entries are dealt from index 0 upward.
 - The generator is SplitMix64, seeded from a 64-bit value. The default seed is derived from the system clock at startup. `--seed` fixes it.
 - The next queue shows the next 5 pieces. The queue is refilled from the bag so it always holds at least 5 entries.
+
+### Board
+
+The board holds 40 rows of 10 cells. `Board::collides(kind, rotation, x, y)` is true when any cell of the piece, with its bounding-box corner at `(x, y)`, lies outside columns 0 to 9 or rows 0 to 39, or on a locked cell. `Board::lock` writes a piece only if it does not collide. `Board::clear_lines` removes every full row and returns how many were removed.
 
 ### Gravity
 
