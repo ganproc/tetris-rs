@@ -1,6 +1,7 @@
 //! Terminal shell: reads key events, drives the fixed-timestep loop and
 //! draws the core state. See `README.md` for the specification.
 
+mod cli;
 mod input;
 mod render;
 
@@ -17,6 +18,7 @@ use crossterm::terminal::{
 };
 use tetris::game::{Game, Input, Phase};
 
+use cli::Command;
 use input::{Action, map_key};
 use render::{Frame, MIN_HEIGHT, MIN_WIDTH, compose, present};
 
@@ -101,10 +103,10 @@ fn gate_inputs(
     inputs
 }
 
-fn run() -> io::Result<()> {
+fn run(seed: u64, level: u32) -> io::Result<()> {
     let _guard = TerminalGuard::enter()?;
     let mut out = BufWriter::new(io::stdout());
-    let mut game = Game::new(clock_seed(), 1);
+    let mut game = Game::new(seed, level);
     let (mut width, mut height) = size()?;
     let mut previous: Option<Frame> = None;
     let mut pending: Vec<Input> = Vec::new();
@@ -167,12 +169,28 @@ fn run() -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    let (seed, level) = match cli::parse(std::env::args().skip(1)) {
+        Ok(Command::Help) => {
+            println!("{}", cli::HELP);
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Version) => {
+            println!("tetris {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Run { seed, level }) => (seed.unwrap_or_else(clock_seed), level),
+        Err(message) => {
+            eprintln!("tetris: {message}");
+            eprintln!("{}", cli::USAGE);
+            return ExitCode::from(2);
+        }
+    };
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
         eprintln!("tetris: standard input and output must be a terminal");
         return ExitCode::FAILURE;
     }
     install_panic_hook();
-    let result = run();
+    let result = run(seed, level);
     restore_terminal();
     let _ = io::stdout().flush();
     match result {
