@@ -1,6 +1,6 @@
 //! Scenario tests against the public core API.
 
-use tetris::game::{Game, Input, Phase};
+use tetris::game::{Game, Input, Phase, QUEUE_LEN};
 
 fn lowest_row(game: &Game) -> i32 {
     game.view()
@@ -15,14 +15,25 @@ fn lowest_row(game: &Game) -> i32 {
 
 /// A fixed script of inputs, one slice per tick.
 fn script(tick: usize) -> Vec<Input> {
-    match tick % 7 {
+    if tick % 104 == 8 {
+        return vec![Input::Pause];
+    }
+    if tick % 104 == 10 {
+        return vec![Input::Pause];
+    }
+    if tick % 312 == 11 {
+        return vec![Input::Restart];
+    }
+    match tick % 13 {
         0 => vec![Input::Left],
         1 => vec![Input::RotateCw, Input::SoftDrop],
         2 => vec![],
         3 => vec![Input::Right, Input::Right],
         4 => vec![Input::RotateCcw],
         5 => vec![Input::HardDrop],
-        _ => vec![Input::SoftDrop],
+        6 => vec![Input::Hold],
+        7 => vec![Input::SoftDrop],
+        _ => vec![Input::Left, Input::HardDrop],
     }
 }
 
@@ -133,4 +144,98 @@ fn different_seeds_give_different_games() {
         views.push(game.view());
     }
     assert!(views.iter().any(|v| v != &views[0]));
+}
+
+#[test]
+fn the_determinism_script_covers_every_phase() {
+    let mut game = Game::new(99, 3);
+    let (mut playing, mut paused, mut over) = (false, false, false);
+    for tick in 0..3000 {
+        game.tick(&script(tick));
+        match game.view().phase {
+            Phase::Playing => playing = true,
+            Phase::Paused => paused = true,
+            Phase::GameOver => over = true,
+        }
+    }
+    assert!(playing && paused && over);
+}
+
+#[test]
+fn the_next_queue_always_holds_five_pieces_and_spawns_in_order() {
+    let mut game = Game::new(13, 1);
+    for _ in 0..60 {
+        let view = game.view();
+        let upcoming = view.next;
+        assert_eq!(upcoming.len(), QUEUE_LEN);
+        game.tick(&[Input::HardDrop]);
+        let after = game.view();
+        if after.phase != Phase::Playing {
+            break;
+        }
+        assert_eq!(after.active.unwrap().kind, upcoming[0]);
+        assert_eq!(after.next[..QUEUE_LEN - 1], upcoming[1..]);
+    }
+}
+
+#[test]
+fn hold_stores_a_piece_and_allows_one_swap_per_piece() {
+    let mut game = Game::new(17, 1);
+    let first = game.view().active.unwrap().kind;
+    game.tick(&[Input::Hold]);
+    let view = game.view();
+    assert_eq!(view.hold, Some(first));
+    assert!(!view.hold_available);
+    let second = view.active.unwrap().kind;
+    game.tick(&[Input::Hold]);
+    assert_eq!(game.view().active.unwrap().kind, second);
+    game.tick(&[Input::HardDrop]);
+    assert!(game.view().hold_available);
+    game.tick(&[Input::Hold]);
+    assert_eq!(game.view().active.unwrap().kind, first);
+}
+
+#[test]
+fn the_ghost_marks_where_a_hard_drop_lands() {
+    let mut game = Game::new(23, 1);
+    let ghost = game.view().ghost.expect("ghost");
+    game.tick(&[Input::HardDrop]);
+    let view = game.view();
+    for &(x, y) in &ghost {
+        assert!(view.rows[y as usize][x as usize].is_some());
+    }
+}
+
+#[test]
+fn pause_freezes_the_game_and_restart_starts_over() {
+    let mut game = Game::new(31, 4);
+    game.tick(&[Input::HardDrop]);
+    game.tick(&[Input::Pause]);
+    let frozen = game.view();
+    assert_eq!(frozen.phase, Phase::Paused);
+    for _ in 0..200 {
+        game.tick(&[Input::Left, Input::HardDrop]);
+    }
+    assert_eq!(game.view(), frozen);
+    game.tick(&[Input::Restart]);
+    let view = game.view();
+    assert_eq!(view.phase, Phase::Playing);
+    assert_eq!((view.score, view.lines, view.level), (0, 0, 4));
+    assert!(view.rows.iter().flatten().all(Option::is_none));
+}
+
+#[test]
+fn game_over_only_accepts_restart() {
+    let mut game = Game::new(21, 1);
+    for _ in 0..200 {
+        game.tick(&[Input::HardDrop]);
+        if game.view().phase == Phase::GameOver {
+            break;
+        }
+    }
+    assert_eq!(game.view().phase, Phase::GameOver);
+    game.tick(&[Input::Pause, Input::Hold]);
+    assert_eq!(game.view().phase, Phase::GameOver);
+    game.tick(&[Input::Restart]);
+    assert_eq!(game.view().phase, Phase::Playing);
 }

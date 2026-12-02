@@ -65,7 +65,7 @@ impl Game {
 
 `View` exposes the visible board cells, the active piece, the ghost piece, the hold piece and whether hold is available, the next queue, score, level, lines, and the phase (`Playing`, `Paused`, `GameOver`).
 
-Milestone 3 implements the state machine without hold, pause and restart: `Hold`, `Pause` and `Restart` are accepted and ignored, the phase is `Playing` or `GameOver`, and the view carries the visible rows, the active piece, score, level, lines and phase. The next queue is already kept inside the core, because spawning draws from it. Milestone 4 adds hold, pause, restart, the ghost and the next queue to the view.
+The view fields are: `rows` (the 20 visible rows, bottom row first), `active` (kind, rotation and absolute cells), `ghost` (absolute cells), `hold`, `hold_available`, `next` (exactly 5 kinds, first to spawn first), `score`, `level`, `lines` and `phase`. `active` and `ghost` are `None` after a block out or lock out.
 
 ### Time
 
@@ -78,7 +78,7 @@ Within one tick the core does the following, in order:
 3. Gravity acts, with soft drop if it is active.
 4. If the lock timer is 0, the piece locks.
 
-In `GameOver`, a tick does nothing.
+The simulation advances (steps 1, 3 and 4) only if the game was `Playing` at the start of the tick, is `Playing` after the inputs, and was not restarted by them. In particular the tick that resumes from `Paused` and the tick that restarts do not advance the simulation. In `GameOver` a tick applies only `Restart`.
 
 ## Rules
 
@@ -192,6 +192,8 @@ On lock, the piece cells are written to the board. Every full row from row 0 to 
 - `Hold` swaps the active piece with the held piece. If nothing is held, the active piece is stored and the next piece spawns.
 - The swapped-in piece spawns at the spawn position in state `0`.
 - Hold can be used once per piece. The flag is cleared when a piece locks.
+- The swapped-in or newly drawn piece goes through the normal spawn procedure, including the immediate one-row drop and block out. The piece that was stored loses its rotation and position. Swapping does not touch the next queue unless nothing was held.
+- `hold_available` is false while the flag is set and when there is no active piece.
 
 ### Scoring
 
@@ -212,11 +214,11 @@ The start level is 1 unless `--level N` is given (1 to 20). The core treats a st
 
 ### Game over and restart
 
-The game ends on block out or lock out. In `GameOver`, only `Restart` and quit are accepted. `Restart` creates a new game with a new seed derived from the previous seed and the same start level.
+The game ends on block out or lock out. In `GameOver`, only `Restart` and quit are accepted. `Restart` creates a new game with a new seed and the same start level. The new seed is the first output of a SplitMix64 generator seeded with the previous seed. `Restart` is accepted in every phase, discards the score, the board and the held piece, and is applied in input order like any other input.
 
 ### Pause
 
-`Pause` toggles between `Playing` and `Paused`. In `Paused`, ticks do not advance the simulation, and no input other than `Pause`, `Restart` and quit is applied.
+`Pause` toggles between `Playing` and `Paused`. In `Paused`, ticks do not advance the simulation, and no input other than `Pause`, `Restart` and quit is applied. The lock timer and gravity accumulator keep their values across a pause. The tick in which `Pause` is applied still counts down a running lock timer, because that happens before the inputs.
 
 ### Ghost piece
 

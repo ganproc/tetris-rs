@@ -3,12 +3,12 @@
 
 use std::collections::VecDeque;
 
-use crate::bag::Bag;
+use crate::bag::{Bag, SplitMix64};
 use crate::board::{Board, VISIBLE_HEIGHT, WIDTH};
 use crate::piece::{Kind, Rotation, kicks};
 
 /// Number of upcoming pieces kept in the queue.
-const QUEUE_LEN: usize = 5;
+pub const QUEUE_LEN: usize = 5;
 /// Ticks a resting piece waits before it locks.
 const LOCK_DELAY_TICKS: u32 = 30;
 /// Maximum number of lock timer restarts per piece.
@@ -18,8 +18,7 @@ const SOFT_DROP_TICKS: u32 = 6;
 /// Row (inclusive) from which a locked piece counts as outside the visible field.
 const LOCK_OUT_ROW: i32 = VISIBLE_HEIGHT as i32;
 
-/// A player input. `Hold`, `Pause` and `Restart` are accepted and ignored
-/// until milestone 4.
+/// A player input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     Left,
@@ -37,6 +36,7 @@ pub enum Input {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Playing,
+    Paused,
     GameOver,
 }
 
@@ -55,6 +55,14 @@ pub struct View {
     /// The visible rows, bottom row first.
     pub rows: [[Option<Kind>; WIDTH]; VISIBLE_HEIGHT],
     pub active: Option<ActiveView>,
+    /// Absolute cells of the ghost piece. Present whenever there is an active piece.
+    pub ghost: Option<[(i32, i32); 4]>,
+    /// The held piece, if any.
+    pub hold: Option<Kind>,
+    /// Whether `Hold` can be used for the active piece.
+    pub hold_available: bool,
+    /// The next pieces, first to be spawned first.
+    pub next: [Kind; QUEUE_LEN],
     pub score: u32,
     pub level: u32,
     pub lines: u32,
@@ -93,10 +101,13 @@ pub fn spawn_position(kind: Kind) -> (i32, i32) {
 /// The game state.
 #[derive(Clone, Debug)]
 pub struct Game {
+    seed: u64,
     board: Board,
     bag: Bag,
     queue: VecDeque<Kind>,
     active: Option<Active>,
+    hold: Option<Kind>,
+    hold_used: bool,
     phase: Phase,
     start_level: u32,
     score: u32,
@@ -118,10 +129,13 @@ impl Game {
     /// below 1 is treated as 1.
     pub fn new(seed: u64, start_level: u32) -> Game {
         let mut game = Game {
+            seed,
             board: Board::new(),
             bag: Bag::new(seed),
             queue: VecDeque::with_capacity(QUEUE_LEN + 1),
             active: None,
+            hold: None,
+            hold_used: false,
             phase: Phase::Playing,
             start_level: start_level.max(1),
             score: 0,
@@ -147,21 +161,24 @@ impl Game {
     ///
     /// Order within a tick: the running lock timer counts down; the inputs
     /// are applied in order; gravity acts; the piece locks if the lock timer
-    /// has reached zero.
+    /// has reached zero. The simulation advances only if the game was
+    /// `Playing` at the start of the tick, is `Playing` after the inputs and
+    /// was not restarted by them.
     pub fn tick(&mut self, inputs: &[Input]) {
-        if self.phase != Phase::Playing {
-            return;
-        }
-        if let Some(t) = self.lock_timer {
+        let was_playing = self.phase == Phase::Playing;
+        if was_playing && let Some(t) = self.lock_timer {
             self.lock_timer = Some(t.saturating_sub(1));
         }
+        let mut restarted = false;
         for &input in inputs {
-            if self.phase != Phase::Playing {
-                break;
+            if input == Input::Restart {
+                self.restart();
+                restarted = true;
+            } else {
+                self.apply_input(input);
             }
-            self.apply_input(input);
         }
-        if self.phase != Phase::Playing {
+        if !was_playing || restarted || self.phase != Phase::Playing {
             return;
         }
         self.apply_gravity();
@@ -178,6 +195,11 @@ impl Game {
                 *cell = self.board.get(x as i32, y as i32);
             }
         }
+        let mut next = [Kind::I; QUEUE_LEN];
+        for (slot, kind) in next.iter_mut().zip(self.queue.iter()) {
+            *slot = *kind;
+        }
+        let drop = self.drop_distance();
         View {
             rows,
             active: self.active.map(|a| ActiveView {
@@ -185,6 +207,12 @@ impl Game {
                 rotation: a.rotation,
                 cells: Board::piece_cells(a.kind, a.rotation, a.x, a.y),
             }),
+            ghost: self
+                .active
+                .map(|a| Board::piece_cells(a.kind, a.rotation, a.x, a.y - drop)),
+            hold: self.hold,
+            hold_available: self.active.is_some() && !self.hold_used,
+            next,
             score: self.score,
             level: self.level(),
             lines: self.lines,
@@ -205,6 +233,11 @@ impl Game {
     fn spawn(&mut self) {
         let kind = self.queue.pop_front().expect("queue is never empty");
         self.refill_queue();
+        self.spawn_kind(kind);
+    }
+
+    /// Spawns a piece of `kind`; see [`Game::spawn`].
+    fn spawn_kind(&mut self, kind: Kind) {
         let (x, y) = spawn_position(kind);
         self.gravity_acc = 0;
         self.lock_timer = None;
@@ -228,6 +261,19 @@ impl Game {
     }
 
     fn apply_input(&mut self, input: Input) {
+        match (self.phase, input) {
+            (Phase::GameOver, _) => return,
+            (Phase::Paused, Input::Pause) => {
+                self.phase = Phase::Playing;
+                return;
+            }
+            (Phase::Paused, _) => return,
+            (Phase::Playing, Input::Pause) => {
+                self.phase = Phase::Paused;
+                return;
+            }
+            (Phase::Playing, _) => {}
+        }
         match input {
             Input::Left => self.shift(-1),
             Input::Right => self.shift(1),
@@ -235,7 +281,8 @@ impl Game {
             Input::HardDrop => self.hard_drop(),
             Input::RotateCw => self.rotate(true),
             Input::RotateCcw => self.rotate(false),
-            Input::Hold | Input::Pause | Input::Restart => {}
+            Input::Hold => self.hold_piece(),
+            Input::Pause | Input::Restart => unreachable!("handled by tick"),
         }
     }
 
@@ -281,6 +328,28 @@ impl Game {
                 return;
             }
         }
+    }
+
+    /// Swaps the active piece with the held piece, or stores it and spawns
+    /// the next one if nothing is held. Allowed once per piece.
+    fn hold_piece(&mut self) {
+        let Some(a) = self.active else { return };
+        if self.hold_used {
+            return;
+        }
+        let previous = self.hold.replace(a.kind);
+        match previous {
+            Some(kind) => self.spawn_kind(kind),
+            None => self.spawn(),
+        }
+        self.hold_used = true;
+    }
+
+    /// Starts a new game with a seed derived from the previous seed and the
+    /// same start level.
+    fn restart(&mut self) {
+        let seed = SplitMix64::new(self.seed).next_u64();
+        *self = Game::new(seed, self.start_level);
     }
 
     /// Rows the active piece can still fall.
@@ -376,6 +445,7 @@ impl Game {
         };
         self.score = self.score.saturating_add(base * self.level());
         self.lines += cleared;
+        self.hold_used = false;
         if lock_out {
             self.phase = Phase::GameOver;
             return;
@@ -802,13 +872,224 @@ mod tests {
         );
     }
 
+    fn bag_sequence(seed: u64, n: usize) -> Vec<Kind> {
+        let mut bag = Bag::new(seed);
+        (0..n).map(|_| bag.next_kind()).collect()
+    }
+
     #[test]
-    fn hold_pause_and_restart_are_ignored_for_now() {
-        let mut game = Game::new(1, 1);
+    fn pieces_come_from_the_bag_through_the_next_queue() {
+        let seq = bag_sequence(8, 6);
+        let game = Game::new(8, 1);
+        let view = game.view();
+        assert_eq!(view.active.unwrap().kind, seq[0]);
+        assert_eq!(view.next.to_vec(), seq[1..6].to_vec());
+    }
+
+    #[test]
+    fn the_next_queue_advances_on_every_spawn() {
+        let seq = bag_sequence(8, 20);
+        let mut game = Game::new(8, 1);
+        for i in 1..=10 {
+            game.tick(&[Input::HardDrop]);
+            let view = game.view();
+            assert_eq!(view.active.unwrap().kind, seq[i], "piece {i}");
+            assert_eq!(view.next.to_vec(), seq[i + 1..i + 6].to_vec());
+        }
+    }
+
+    #[test]
+    fn first_hold_stores_the_piece_and_spawns_the_next() {
+        let seq = bag_sequence(4, 7);
+        let mut game = Game::new(4, 1);
+        assert!(game.view().hold_available);
+        assert_eq!(game.view().hold, None);
+        game.tick(&[Input::Hold]);
+        let view = game.view();
+        assert_eq!(view.hold, Some(seq[0]));
+        assert_eq!(view.active.unwrap().kind, seq[1]);
+        assert_eq!(view.next.to_vec(), seq[2..7].to_vec());
+        assert!(!view.hold_available);
+    }
+
+    #[test]
+    fn hold_swaps_with_the_held_piece_and_spawns_it_upright_at_the_top() {
+        let seq = bag_sequence(4, 8);
+        let mut game = Game::new(4, 1);
+        game.tick(&[Input::Hold]);
+        game.tick(&[Input::HardDrop]);
+        assert!(game.view().hold_available);
+        // Rotate and move the active piece, then swap.
+        game.tick(&[Input::Left, Input::RotateCw]);
+        let current = game.view().active.unwrap().kind;
+        game.tick(&[Input::Hold]);
+        let view = game.view();
+        assert_eq!(current, seq[2]);
+        assert_eq!(view.hold, Some(current));
+        assert_eq!(view.active.unwrap().kind, seq[0]);
+        let a = game.active.unwrap();
+        assert_eq!(a.rotation, Rotation::Spawn);
+        let (x, y) = spawn_position(seq[0]);
+        assert_eq!((a.x, a.y), (x, y - 1));
+        // The queue is untouched by a swap.
+        assert_eq!(view.next.to_vec(), seq[3..8].to_vec());
+    }
+
+    #[test]
+    fn hold_can_be_used_once_per_piece() {
+        let mut game = Game::new(4, 1);
+        game.tick(&[Input::Hold]);
         let before = game.view();
-        game.apply_input(Input::Hold);
-        game.apply_input(Input::Pause);
-        game.apply_input(Input::Restart);
+        game.tick(&[Input::Hold, Input::Hold]);
+        let after = game.view();
+        assert_eq!(after.hold, before.hold);
+        assert_eq!(after.active.unwrap().kind, before.active.unwrap().kind);
+        assert!(!after.hold_available);
+    }
+
+    #[test]
+    fn hold_is_available_again_after_a_lock() {
+        let mut game = Game::new(4, 1);
+        game.tick(&[Input::Hold]);
+        assert!(!game.view().hold_available);
+        game.tick(&[Input::HardDrop]);
+        assert!(game.view().hold_available);
+        game.tick(&[Input::Hold]);
+        assert!(!game.view().hold_available);
+    }
+
+    #[test]
+    fn held_piece_that_cannot_spawn_ends_the_game() {
+        let mut game = Game::new(4, 1);
+        game.tick(&[Input::Hold]);
+        game.tick(&[Input::HardDrop]);
+        // Block the spawn area; the swapped-in piece blocks out.
+        game.board.lock(Kind::O, Rotation::Spawn, 3, 20);
+        game.board.lock(Kind::O, Rotation::Spawn, 5, 20);
+        game.tick(&[Input::Hold]);
+        assert_eq!(game.phase, Phase::GameOver);
+    }
+
+    #[test]
+    fn ghost_is_the_active_piece_dropped_to_the_surface() {
+        let mut game = game_with(Kind::O, Rotation::Spawn, 4, 12);
+        let view = game.view();
+        let ghost = view.ghost.unwrap();
+        let active = view.active.unwrap();
+        for (g, a) in ghost.iter().zip(active.cells.iter()) {
+            assert_eq!(g.0, a.0);
+            assert_eq!(g.1, a.1 - 12);
+        }
+        game.board.lock(Kind::O, Rotation::Spawn, 4, 0);
+        let ghost = game.view().ghost.unwrap();
+        assert_eq!(ghost.iter().map(|c| c.1).min(), Some(2));
+    }
+
+    #[test]
+    fn ghost_equals_the_piece_when_it_rests() {
+        let game = game_with(Kind::O, Rotation::Spawn, 4, 0);
+        let view = game.view();
+        assert_eq!(view.ghost, view.active.map(|a| a.cells));
+    }
+
+    #[test]
+    fn pause_stops_the_simulation_and_ignores_other_input() {
+        let mut game = game_with(Kind::T, Rotation::Spawn, 3, 30);
+        game.tick(&[Input::Pause]);
+        assert_eq!(game.phase, Phase::Paused);
+        let before = game.view();
+        for _ in 0..100 {
+            game.tick(&[Input::Left, Input::SoftDrop, Input::HardDrop, Input::Hold]);
+        }
         assert_eq!(game.view(), before);
+        game.tick(&[Input::Pause]);
+        assert_eq!(game.phase, Phase::Playing);
+        // The tick that resumes does not advance the simulation.
+        assert_eq!(game.box_pos(), (3, 30));
+        game.tick(&[Input::Left]);
+        assert_eq!(game.box_pos(), (2, 30));
+    }
+
+    #[test]
+    fn pause_does_not_advance_the_lock_timer() {
+        let mut game = game_with(Kind::O, Rotation::Spawn, 4, 0);
+        for _ in 0..10 {
+            game.tick(&[]);
+        }
+        game.tick(&[Input::Pause]);
+        for _ in 0..100 {
+            game.tick(&[]);
+        }
+        game.tick(&[Input::Pause]);
+        assert!(game.board.is_empty());
+        // The pausing tick counted down once (20 to 19); the resuming tick did not.
+        for _ in 0..18 {
+            game.tick(&[]);
+        }
+        assert!(game.board.is_empty());
+        game.tick(&[]);
+        assert!(!game.board.is_empty());
+    }
+
+    fn block_out(game: &mut Game) {
+        game.board.lock(Kind::O, Rotation::Spawn, 3, 20);
+        game.board.lock(Kind::O, Rotation::Spawn, 5, 20);
+        game.spawn();
+        assert_eq!(game.phase, Phase::GameOver);
+    }
+
+    #[test]
+    fn game_over_accepts_only_restart() {
+        let mut game = Game::new(1, 1);
+        block_out(&mut game);
+        let before = game.view();
+        game.tick(&[Input::Pause, Input::Hold, Input::Left, Input::HardDrop]);
+        assert_eq!(game.view(), before);
+        game.tick(&[Input::Restart]);
+        assert_eq!(game.phase, Phase::Playing);
+    }
+
+    #[test]
+    fn restart_starts_a_clean_game_with_a_derived_seed_and_the_same_level() {
+        let mut game = Game::new(1, 6);
+        game.tick(&[Input::Hold]);
+        for _ in 0..5 {
+            game.tick(&[Input::HardDrop]);
+        }
+        assert!(game.score > 0);
+        game.tick(&[Input::Restart]);
+        let derived = SplitMix64::new(1).next_u64();
+        let fresh = Game::new(derived, 6);
+        assert_eq!(game.view(), fresh.view());
+        let view = game.view();
+        assert_eq!((view.score, view.lines, view.level), (0, 0, 6));
+        assert_eq!(view.hold, None);
+        assert!(view.hold_available);
+        assert!(view.rows.iter().flatten().all(Option::is_none));
+    }
+
+    #[test]
+    fn restart_works_while_paused_and_chains_seeds() {
+        let mut game = Game::new(1, 1);
+        game.tick(&[Input::Pause]);
+        game.tick(&[Input::Restart]);
+        assert_eq!(game.phase, Phase::Playing);
+        let first = SplitMix64::new(1).next_u64();
+        assert_eq!(game.seed, first);
+        game.tick(&[Input::Restart]);
+        assert_eq!(game.seed, SplitMix64::new(first).next_u64());
+    }
+
+    #[test]
+    fn the_tick_that_restarts_does_not_advance_the_new_game() {
+        let mut a = Game::new(1, 1);
+        a.tick(&[Input::HardDrop]);
+        a.tick(&[Input::Restart, Input::Left]);
+        let mut b = Game::new(SplitMix64::new(1).next_u64(), 1);
+        b.tick(&[Input::Left]);
+        // Left was applied to the new game, then both were left alone.
+        b.gravity_acc = 0;
+        a.gravity_acc = 0;
+        assert_eq!(a.view(), b.view());
     }
 }
