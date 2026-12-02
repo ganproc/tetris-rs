@@ -269,9 +269,13 @@ tetris --help
 tetris --version
 ```
 
-Milestone 5 ships the shell without argument parsing: the binary starts at level 1 with a seed taken from the system clock. Standard input and output must be a terminal, otherwise the program prints one line to stderr and exits with status 1.
+`--seed` takes a decimal `u64`; without it the seed comes from the system clock. `--level` takes an integer from 1 to 20 and is the start level; without it the start level is 1. Both options also accept the `--name=value` form. Repeating an option is an error.
 
-Invalid arguments print a one-line error and usage to stderr and exit with status 2. A normal quit exits with status 0. Argument parsing is implemented without external crates.
+`--help` prints the usage and key bindings to stdout and exits with status 0. `--version` prints `tetris <version>` (the package version) to stdout and exits with status 0. Arguments are read left to right and `--help` or `--version` takes effect as soon as it is reached, so an error after it is not seen. Both run without a terminal.
+
+Invalid arguments (an unknown option, a stray argument, a missing or malformed value, a level outside 1 to 20, a repeated option) print `tetris: <reason>` and the usage to stderr and exit with status 2. Arguments are checked before the terminal is touched.
+
+Otherwise, standard input and output must be a terminal; if not, the program prints one line to stderr and exits with status 1. A normal quit exits with status 0. Argument parsing is implemented without external crates.
 
 ## Testing
 
