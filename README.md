@@ -69,7 +69,7 @@ The view fields are: `rows` (the 20 visible rows, bottom row first), `active` (k
 
 ### Time
 
-The simulation runs at a fixed 60 ticks per second. The shell accumulates wall-clock time and calls `tick` once per elapsed 1/60 s step, up to 5 steps per frame to bound catch-up after a stall. Time inside the core is an integer tick count. Game speed does not depend on terminal size, redraw cost or key repeat rate.
+The simulation runs at a fixed 60 ticks per second. The shell accumulates wall-clock time and calls `tick` once per elapsed 1/60 s step, up to 5 steps per frame to bound catch-up after a stall. The step is 16 666 666 ns. Time that is due beyond 5 steps is dropped, not carried over, and the remainder below one step is kept. Time inside the core is an integer tick count. Game speed does not depend on terminal size, redraw cost or key repeat rate.
 
 Within one tick the core does the following, in order:
 
@@ -242,20 +242,24 @@ The shell reads crossterm key events and maps them as follows.
 | `q`, Esc, Ctrl-C | quit |
 
 - Only key press and repeat events are used. Release events are ignored.
+- Letter keys are case-insensitive. Ctrl with any letter other than `c` does nothing.
 - Each `Left` or `Right` event moves the piece one column. Auto-repeat rate is whatever the terminal provides; the game implements no delayed auto shift.
 - Inputs received between two ticks are collected in arrival order and applied at the start of the next tick.
 - Ctrl-C is handled as a key event because raw mode disables the signal.
+- Only the first simulation step of a frame receives the collected inputs; the extra catch-up steps of that frame receive none.
 
 ## Rendering
 
 - The renderer composes a full frame into an in-memory buffer of cells (character, foreground, background) and writes only the cells that changed since the previous frame.
 - One board cell is two terminal columns wide (`██`) so cells look square. Empty cells render as a dim `· `.
 - The playfield is drawn with a box border. Only the 20 visible rows are drawn.
-- Layout, left to right: the hold panel, the playfield, then the next queue, score, level and lines.
+- Layout, left to right: the hold panel, the playfield, then the next queue, score, level and lines. The layout occupies 56 columns by 24 rows and is centered in the terminal. Within it: the hold panel is a 12x6 box at column 0, row 2, titled `HOLD` on row 1; the playfield box is 22x22 at column 13, row 1; the next panel is a 12x16 box at column 36, row 2, titled `NEXT` on row 1, with the five pieces 3 rows apart; `SCORE`, `LEVEL` and `LINES` are text lines in column 36 on rows 19 to 21.
+- Hold and next pieces are drawn in their spawn state, each cell two columns wide and the piece centered in its box. The held piece is dim while hold is not available.
+- While the phase is `Paused` or `GameOver`, the playfield interior is blank and shows a centered message: `PAUSED`, or `GAME OVER` with `r  restart` and `q  quit` below it.
 - The ghost piece is drawn with the piece color in a dim style using `░░`.
-- Minimum terminal size is 56 columns by 24 rows. If the terminal is smaller, a single line with the required size replaces the frame and the game is paused until the size is sufficient.
+- Minimum terminal size is 56 columns by 24 rows. If the terminal is smaller, a single line `Need 56x24 (now WxH)` replaces the frame. The shell pauses the game once when the terminal becomes too small, drops key input while it is too small, and lifts that pause (and only that pause) when the size is sufficient again.
 - Terminal resize events trigger a full redraw.
-- On exit, on panic and on a signal-driven exit, the program leaves the alternate screen, shows the cursor and disables raw mode. A panic hook performs the restore before the default hook prints.
+- On exit and on panic, the program leaves the alternate screen, shows the cursor and disables raw mode. A panic hook performs the restore before the default hook prints. SIGTERM and SIGHUP are not handled, because handling them needs a dependency beyond `crossterm`; Ctrl-C is a key event and takes the normal exit path.
 
 ## Command line
 
@@ -264,6 +268,8 @@ tetris [--seed <u64>] [--level <1-20>]
 tetris --help
 tetris --version
 ```
+
+Milestone 5 ships the shell without argument parsing: the binary starts at level 1 with a seed taken from the system clock. Standard input and output must be a terminal, otherwise the program prints one line to stderr and exits with status 1.
 
 Invalid arguments print a one-line error and usage to stderr and exit with status 2. A normal quit exits with status 0. Argument parsing is implemented without external crates.
 
