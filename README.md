@@ -65,9 +65,20 @@ impl Game {
 
 `View` exposes the visible board cells, the active piece, the ghost piece, the hold piece and whether hold is available, the next queue, score, level, lines, and the phase (`Playing`, `Paused`, `GameOver`).
 
+Milestone 3 implements the state machine without hold, pause and restart: `Hold`, `Pause` and `Restart` are accepted and ignored, the phase is `Playing` or `GameOver`, and the view carries the visible rows, the active piece, score, level, lines and phase. The next queue is already kept inside the core, because spawning draws from it. Milestone 4 adds hold, pause, restart, the ghost and the next queue to the view.
+
 ### Time
 
 The simulation runs at a fixed 60 ticks per second. The shell accumulates wall-clock time and calls `tick` once per elapsed 1/60 s step, up to 5 steps per frame to bound catch-up after a stall. Time inside the core is an integer tick count. Game speed does not depend on terminal size, redraw cost or key repeat rate.
+
+Within one tick the core does the following, in order:
+
+1. A running lock timer counts down by one.
+2. The inputs are applied in arrival order. After a hard drop the next piece is active for the remaining inputs.
+3. Gravity acts, with soft drop if it is active.
+4. If the lock timer is 0, the piece locks.
+
+In `GameOver`, a tick does nothing.
 
 ## Rules
 
@@ -97,8 +108,8 @@ Rotation states are `0` (spawn), `R` (one clockwise rotation), `2` and `L` (one 
 
 - A new piece spawns in rotation state `0`. The bounding box is placed so that its left edge is at column 3 for `I`, `T`, `S`, `Z`, `J`, `L` and at column 4 for `O`.
 - The top row of the shape is placed on row 21. The piece is therefore fully inside the hidden buffer.
-- After spawning, the piece immediately attempts to move down one row, as in the guideline. If the spawn position overlaps a locked cell, the game ends (block out).
-- A piece that locks with every cell on row 20 or above ends the game (lock out).
+- After spawning, the piece immediately attempts to move down one row, as in the guideline. If the spawn position overlaps a locked cell, the game ends (block out) and there is no active piece.
+- A piece that locks with every cell on row 20 or above ends the game (lock out). Line clears from that lock are still scored.
 
 ### Rotation and wall kicks (SRS)
 
@@ -139,7 +150,7 @@ A rotation from state `a` to state `b` tries the offsets of the matching kick ro
 
 ### Board
 
-The board holds 40 rows of 10 cells. `Board::collides(kind, rotation, x, y)` is true when any cell of the piece, with its bounding-box corner at `(x, y)`, lies outside columns 0 to 9 or rows 0 to 39, or on a locked cell. `Board::lock` writes a piece only if it does not collide. `Board::clear_lines` removes every full row and returns how many were removed.
+The board holds 40 rows of 10 cells. `Board::collides(kind, rotation, x, y)` is true when any cell of the piece, with its bounding-box corner at `(x, y)`, lies outside columns 0 to 9 or rows 0 to 39, or on a locked cell. `Board::lock` writes a piece only if it does not collide. `Board::set` writes or clears a single cell and exists for building positions in tests. `Board::clear_lines` removes every full row and returns how many were removed.
 
 ### Gravity
 
@@ -157,9 +168,9 @@ The values come from the guideline curve `(0.8 - (level - 1) * 0.007)^(level - 1
 
 ### Soft drop
 
-While `SoftDrop` is held, gravity is multiplied by 20 with a minimum of 1000 milli-rows per tick (at least one row per tick). Each row descended by soft drop scores 1 point.
+While `SoftDrop` is held, gravity is multiplied by 20 with a minimum of 1000 milli-rows per tick (at least one row per tick). Each row the piece descends while soft drop is active scores 1 point, whether the row comes from the multiplied gravity or from the minimum of one row per tick.
 
-Terminals deliver key repeat events rather than key release events. A `SoftDrop` input therefore applies soft drop for 6 ticks and is extended by each repeat.
+Terminals deliver key repeat events rather than key release events. A `SoftDrop` input therefore applies soft drop for 6 ticks, counting the tick it arrives in, and each repeat sets the counter back to 6. The counter carries over to the next piece.
 
 ### Hard drop
 
@@ -167,7 +178,7 @@ Terminals deliver key repeat events rather than key release events. A `SoftDrop`
 
 ### Lock delay
 
-- When the active piece is resting on a surface (the cell below any of its cells is blocked), a lock timer of 30 ticks (500 ms) starts.
+- When the active piece is resting on a surface (the cell below any of its cells is blocked), a lock timer of 30 ticks (500 ms) starts. The timer counts down at the start of each later tick (see [Time](#time)), so the piece locks on the 30th tick after the timer starts unless it is restarted or cancelled.
 - A successful move or rotation that leaves the piece resting restarts the timer. The timer can be restarted at most 15 times per piece. After the 15th restart the piece locks when the timer next expires, regardless of further input.
 - A successful move or rotation that leaves the piece with free space below it cancels the timer. The restart counter resets only when the piece reaches a row lower than any row it has previously occupied.
 - When the timer expires the piece locks.
@@ -197,7 +208,7 @@ The level used is the level at the time of the lock, before the lines of that lo
 
 ### Levels
 
-The start level is 1 unless `--level N` is given (1 to 20). The level increases by 1 for every 10 lines cleared: `level = start_level + lines / 10`.
+The start level is 1 unless `--level N` is given (1 to 20). The core treats a start level below 1 as 1. Levels above 20 can be reached through line clears and use the level 20 gravity. The level increases by 1 for every 10 lines cleared: `level = start_level + lines / 10`.
 
 ### Game over and restart
 
