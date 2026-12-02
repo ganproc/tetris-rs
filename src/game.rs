@@ -811,4 +811,4 @@ mod tests {
         game.apply_input(Input::Restart);
         assert_eq!(game.view(), before);
     }
-  }
+}
